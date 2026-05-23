@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Scan a source file for hardcoded secrets.
+"""Scan a file or directory tree for hardcoded secrets.
 
-Usage: python3 secretscan.py <file>
+Usage: python3 secretscan.py <path>
 """
+import os
 import re
 import sys
 
@@ -26,6 +27,30 @@ RULES = [
 ]
 COMPILED = [(name, re.compile(pat)) for name, pat in RULES]
 
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__",
+             ".mypy_cache", ".pytest_cache", "dist", "build", ".idea"}
+
+
+def is_binary(path):
+    try:
+        with open(path, "rb") as fh:
+            return b"\x00" in fh.read(1024)
+    except OSError:
+        return True
+
+
+def iter_files(root):
+    if os.path.isfile(root):
+        if not is_binary(root):
+            yield root
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            if not is_binary(path):
+                yield path
+
 
 def scan_file(path):
     with open(path, "r", encoding="utf-8", errors="ignore") as fh:
@@ -39,9 +64,10 @@ def scan_file(path):
 
 def main():
     if len(sys.argv) != 2:
-        print("usage: secretscan.py <file>")
+        print("usage: secretscan.py <path>")
         sys.exit(1)
-    scan_file(sys.argv[1])
+    for path in iter_files(sys.argv[1]):
+        scan_file(path)
 
 
 if __name__ == "__main__":
