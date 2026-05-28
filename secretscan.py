@@ -20,7 +20,12 @@ import os
 import re
 import sys
 
-# (name, severity, pattern). Group 1, if present, is the secret to redact.
+# --------------------------------------------------------------------------- #
+# Detection rules                                                             #
+# --------------------------------------------------------------------------- #
+
+# Each rule is (name, severity, pattern). If the pattern has a capture group,
+# group 1 is treated as the secret to redact; otherwise the whole match is.
 _RAW_RULES = [
     ("AWS Access Key ID", "HIGH", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("AWS Secret Access Key", "CRITICAL",
@@ -40,16 +45,29 @@ _RAW_RULES = [
      r"(?i)(?:api[_-]?key|secret|token|password|passwd|access[_-]?key)"
      r"\s*[=:]\s*[\"']([^\"']{8,})[\"']"),
 ]
+
 RULES = [(name, sev, re.compile(pat)) for name, sev, pat in _RAW_RULES]
 
+# Directories that never hold source worth scanning.
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__",
              ".mypy_cache", ".pytest_cache", "dist", "build", ".idea"}
 
+# Candidate values that look secret-ish but are obvious placeholders.
+_PLACEHOLDER = re.compile(
+    r"(?i)(example|sample|dummy|test|placeholder|your[_-]?|xxxx|0000|"
+    r"changeme|redacted|foobar|<[^>]*>|\{\{.*\}\})"
+)
+
 ENTROPY_MIN_LEN = 20
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+
 _QUOTED = re.compile(r"[\"']([A-Za-z0-9+/=_\-]{%d,})[\"']" % ENTROPY_MIN_LEN)
 _ASSIGN = re.compile(r"[=:]\s*([A-Za-z0-9+/=_\-]{%d,})\s*$" % ENTROPY_MIN_LEN)
 
+
+# --------------------------------------------------------------------------- #
+# Helpers                                                                     #
+# --------------------------------------------------------------------------- #
 
 def shannon_entropy(value):
     """Return the Shannon entropy (bits per character) of a string."""
@@ -64,6 +82,11 @@ def shannon_entropy(value):
         p = n / length
         entropy -= p * math.log2(p)
     return entropy
+
+
+def is_placeholder(value):
+    """True if a candidate secret is an obvious placeholder/example value."""
+    return bool(_PLACEHOLDER.search(value))
 
 
 def redact(secret):
@@ -95,13 +118,17 @@ def scan_line(line, min_entropy, use_entropy):
             findings.append((name, severity, secret))
     if use_entropy:
         for candidate in entropy_candidates(line):
-            if candidate in caught:
+            if candidate in caught or is_placeholder(candidate):
                 continue
             if shannon_entropy(candidate) >= min_entropy:
                 caught.add(candidate)
                 findings.append(("High-entropy String", "MEDIUM", candidate))
     return findings
 
+
+# --------------------------------------------------------------------------- #
+# File traversal                                                              #
+# --------------------------------------------------------------------------- #
 
 def is_binary(path):
     """Heuristic: a file is binary if its first chunk contains a NUL byte."""
@@ -149,6 +176,10 @@ def scan_file(path, min_entropy, use_entropy):
         pass
     return findings
 
+
+# --------------------------------------------------------------------------- #
+# CLI                                                                         #
+# --------------------------------------------------------------------------- #
 
 def build_parser():
     parser = argparse.ArgumentParser(
